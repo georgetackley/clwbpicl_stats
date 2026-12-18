@@ -616,6 +616,122 @@ fourDRCalc_zeroSum_depreciate<-function(rank_table,seq_rank_table,game_max,match
   returns <- list(ranks=fx_rank_table,seqRanks=sequential_ranks)
   return(returns)
 }
+fourDRCalc_zeroSum_depreciate_holidays<-function(rank_table,seq_rank_table,game_max,match_table_long){
+  ## Create an in-function (local) copy of rank_table:
+  fx_rank_table<-rank_table
+  
+  ## Initialise table to collect sequential ranks using 'seq_rank_table':
+  sequential_ranks<-data.frame(ID=seq_rank_table$name,
+                               rank4dr=seq_rank_table$rank,
+                               date_time=seq_rank_table$date_time)
+  
+  for (i in 1:game_max){
+    # Create a tmp copy of fx_table
+    tmp_rank_table<-fx_rank_table
+    
+    # Create table for single game, i
+    game_table<-match_table_long[match_table_long$game==i,]
+    
+    # Store four players' starting ranks:
+    player_one_rank<-tmp_rank_table[tmp_rank_table$ID==game_table$ID[1],2]
+    player_two_rank<-tmp_rank_table[tmp_rank_table$ID==game_table$ID[2],2]
+    player_three_rank<-tmp_rank_table[tmp_rank_table$ID==game_table$ID[3],2]
+    player_four_rank<-tmp_rank_table[tmp_rank_table$ID==game_table$ID[4],2]
+    
+    for (row_num in 1:4){
+      ## Assign pre-game ranks to players for each row (player):
+      ## NB it is important that for each game the PRE-GAME rank is used for each player to calculate
+      ## ALL players' ranks, thus avoiding the situation whereby a player's rank is calculated and that
+      ## NEW rank is used within the same game to calculate another players rank. Hence tmp_rank_table is
+      # kept outside of this loop and only fx_rank_table is updated within this loop.
+      
+      if (row_num == 1) {
+        own_rank<-player_one_rank
+        partner_rank<-player_two_rank
+        opponent_1_rank<-player_three_rank
+        opponent_2_rank<-player_four_rank
+      } else if (row_num == 2) {
+        own_rank<-player_two_rank
+        partner_rank<-player_one_rank
+        opponent_1_rank<-player_three_rank
+        opponent_2_rank<-player_four_rank
+      } else if (row_num == 3) {
+        own_rank<-player_three_rank
+        partner_rank<-player_four_rank
+        opponent_1_rank<-player_one_rank
+        opponent_2_rank<-player_two_rank
+      } else {
+        own_rank<-player_four_rank
+        partner_rank<-player_three_rank
+        opponent_1_rank<-player_one_rank
+        opponent_2_rank<-player_two_rank
+      }
+      
+      scalar_adj<-1 # Number to divide side ranks by to balance probability of a win
+      player_name<-game_table$ID[row_num]
+      game_date<-game_table$date_time[row_num]
+      game_date<-as.Date(game_date) # strips time stamp
+      game_date<-as.POSIXct(game_date)+1 # replaces time stamp with 00:00:01 - this gives most generous date-difference, i.e. people won't be penalised for playing 2 weeks and 1 hour later!
+      
+      
+      ## Calculate depreciation value:
+      depreciation<-0 # default is NO (=zero) depreciation
+      if (player_name %in% sequential_ranks$ID){
+        most_recent_date<-max(sequential_ranks[sequential_ranks$ID==player_name,]$date_time)
+        start_depreciation_date<-as.POSIXct("2026-09-01 00:01") # SET THIS to determine when score depreciation occurs from
+        if(most_recent_date<start_depreciation_date){most_recent_date<-start_depreciation_date}
+        date_diff<-as.numeric(difftime(game_date,most_recent_date,units = 'secs'))
+        if (date_diff>(2 * 604800)){ # i.e. if the most recent rank is >2weeks ago (in seconds!)
+          depreciation<-as.integer(date_diff/604800)*0.01 # i.e. 0.01 (=1%) * number of weeks in date_diff rounded down to nearest whole week
+          if (depreciation>0.2){depreciation=0.2} # Set maximum drop to 20%
+          print(paste0("4DR calc: Depreciation for ",player_name," is ",round(depreciation,2),"."))
+        }
+      }
+      
+      ## Calculate new rank for WINNER
+      if (game_table$score_side[row_num]>game_table$score_opp[row_num]) { # i.e. player won
+        prob<-exp((opponent_1_rank+opponent_2_rank)/scalar_adj)/
+          (exp((own_rank+partner_rank)/scalar_adj)+exp((opponent_1_rank+opponent_2_rank)/scalar_adj))
+        points_diff<-(game_table$score_opp[row_num]/
+                        game_table$score_side[row_num])*11 #alternative points diff, normalised to 11-pt game [8/5/25]
+        points_awarded<-(0.1*prob)-(0.001*points_diff)
+        ## Calculate new rank: depreciate AND add points awarded
+        new_rank<-(tmp_rank_table[tmp_rank_table$ID==game_table$ID[row_num],2] * (1-depreciation)) +
+          points_awarded
+        ## Set floor of 1.000 for ranks [Update 25022026)]:
+        if(new_rank < 1) new_rank<-1
+        ## Assign new rank to rank_table
+        fx_rank_table[fx_rank_table$ID==game_table$ID[row_num],2]<-new_rank
+        
+        ## Add ID, rank and date to sequential ranks table:
+        sequential_ranks<-sequential_ranks %>% add_row(ID = game_table$ID[row_num],
+                                                       rank4dr = fx_rank_table[fx_rank_table$ID==game_table$ID[row_num],2],
+                                                       date_time=ymd_hms(game_table$date_time[row_num])) # added ymd_hms 20032026
+        
+        ## Calculate new rank for LOSER
+      } else if (game_table$score_side[row_num]<game_table$score_opp[row_num]) { # i.e. player lost
+        prob<-exp((own_rank+partner_rank)/scalar_adj)/
+          (exp((own_rank+partner_rank)/scalar_adj)+exp((opponent_1_rank+opponent_2_rank)/scalar_adj))
+        points_diff<-(game_table$score_side[row_num]/
+                        game_table$score_opp[row_num])*11 #alternative points diff, normalised to 11-pt game [8/5/25]
+        points_awarded<-(-0.1*prob)+(0.001*points_diff)
+        ## Calculate new rank: depreciate AND add points awarded (demerited)
+        new_rank<-(tmp_rank_table[tmp_rank_table$ID==game_table$ID[row_num],2] * (1-depreciation)) +
+          points_awarded
+        ## Set floor of 1.000 for ranks [Update 25022026)]:
+        if(new_rank < 1) new_rank<-1
+        fx_rank_table[fx_rank_table$ID==game_table$ID[row_num],2]<-new_rank
+        
+        # Add ID, rank and date to sequential ranks table:
+        sequential_ranks<-sequential_ranks %>% add_row(ID = game_table$ID[row_num],
+                                                       rank4dr = fx_rank_table[fx_rank_table$ID==game_table$ID[row_num],2],
+                                                       date_time=ymd_hms(game_table$date_time[row_num])) # added ymd_hms 20032026
+      } else { print("No-difference in score")} # therefore 4dr rank not updated
+    }
+  }
+  returns <- list(ranks=fx_rank_table,seqRanks=sequential_ranks)
+  return(returns)
+}
 createLeaderBoard<-function(data_instance,data_instance_pen,row_length){
   #Select current rows that match >=50% attendance criteria and create ranks
   current_ladder_table<-data_instance[data_instance$sp_div_sa>=50,] %>%
