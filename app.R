@@ -620,16 +620,23 @@ fourDRCalc_zeroSum_depreciate_holidays<-function(rank_table,seq_rank_table,game_
   ## Create an in-function (local) copy of rank_table:
   fx_rank_table<-rank_table
   
-  ## Initialise table to collect sequential ranks using 'seq_rank_table':
+  ## Initialise table to collect sequential ranks using 'seq_rank_table'
+  ## This uses the 'seq_rank_table' passed to the function, which is a list of sequential ranks
+  ## up until 'earliest_date'. This table is then ready to collect sequential ranks from 'earliest_date'
+  ## onwards.
   sequential_ranks<-data.frame(ID=seq_rank_table$name,
                                rank4dr=seq_rank_table$rank,
                                date_time=seq_rank_table$date_time)
   
+  # NB 'game_max' is the total number of games in 'match_table_long'
+  # Therefore the following loop cycles through games (doubles matches - so each game with four players)
+  # one at a time
   for (i in 1:game_max){
     # Create a tmp copy of fx_table
     tmp_rank_table<-fx_rank_table
     
     # Create table for single game, i
+    # ... this will have 4 rows, one for each player
     game_table<-match_table_long[match_table_long$game==i,]
     
     # Store four players' starting ranks:
@@ -639,7 +646,7 @@ fourDRCalc_zeroSum_depreciate_holidays<-function(rank_table,seq_rank_table,game_
     player_four_rank<-tmp_rank_table[tmp_rank_table$ID==game_table$ID[4],2]
     
     for (row_num in 1:4){
-      ## Assign pre-game ranks to players for each row (player):
+      ## Assign pre-game ranks to players for each row (= each player):
       ## NB it is important that for each game the PRE-GAME rank is used for each player to calculate
       ## ALL players' ranks, thus avoiding the situation whereby a player's rank is calculated and that
       ## NEW rank is used within the same game to calculate another players rank. Hence tmp_rank_table is
@@ -677,10 +684,21 @@ fourDRCalc_zeroSum_depreciate_holidays<-function(rank_table,seq_rank_table,game_
       ## Calculate depreciation value:
       depreciation<-0 # default is NO (=zero) depreciation
       if (player_name %in% sequential_ranks$ID){
-        most_recent_date<-max(sequential_ranks[sequential_ranks$ID==player_name,]$date_time)
-        start_depreciation_date<-as.POSIXct("2026-09-01 00:01") # SET THIS to determine when score depreciation occurs from
+        most_recent_date<-max(sequential_ranks[sequential_ranks$ID==player_name,]$date_time) # find most recent stored ranking
+        start_depreciation_date<-as.POSIXct("2026-09-01 00:01") # This is set to the date that score depreciation was initiated
         if(most_recent_date<start_depreciation_date){most_recent_date<-start_depreciation_date}
-        date_diff<-as.numeric(difftime(game_date,most_recent_date,units = 'secs'))
+        # Calculate the date difference (in seconds) between the date of the CURRENT game being processed
+        # and the most-recent stored ranking date (or, as above, the start_depreciation_date, whichever is most recent)
+        date_diff<-as.numeric(difftime(tmp_game_date,tmp_most_recent_date,units = 'secs')) #*** When LIVE need to remove 'tmp'
+        # Create list of dates: A. between 'game_date' and 'most_recent_date', and B. from Holidays table
+        list_A<-date(seq(tmp_most_recent_date,tmp_game_date,by='days')) #*** REMOVE 'tmp' when LIVE
+        list_B<-date(seq(ymd('2026-04-20'),ymd('2026-04-24'),by='days')) #*** When LIVE 'list_B' will need to be a list of all dates included in the Holidays table
+        # Count number of shared dates and remove this from 'date_diff', i.e. to remove any exempted holiday dates
+        included_holiday_days_n<-length(intersect(list_A,list_B))
+        included_holiday_seconds<-included_holiday_days_n*24*60*60
+        date_diff<-date_diff-included_holiday_seconds
+        # Check if date_diff reaches mininum requirement (i.e. 2wks) for score depreciation, and if so, calculate
+        # score depreciation as a product of number of weeks (i.e. -1% of 4DR per week)
         if (date_diff>(2 * 604800)){ # i.e. if the most recent rank is >2weeks ago (in seconds!)
           depreciation<-as.integer(date_diff/604800)*0.01 # i.e. 0.01 (=1%) * number of weeks in date_diff rounded down to nearest whole week
           if (depreciation>0.2){depreciation=0.2} # Set maximum drop to 20%
